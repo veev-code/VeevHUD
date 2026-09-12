@@ -23,12 +23,63 @@ local MAX_SLOTS_BARTENDER4 = 180
 
 -- Keybind lookup cache: spellID -> formatted keybind string or false (not found)
 -- Item/trinket lookups use string keys ("inventory:14", "item:12345").
--- Cleared on action-bar, binding, and macro updates.
+-- Retained across notifications unless the resolver's inputs actually change.
 Keybinds._cache = {}
 
--- Clear the keybind cache (called when action bar or bindings change)
+-- Persistent shared inputs. Slot content changes do not invalidate macro
+-- parsing or spell names; page/binding changes do not invalidate action data.
+local actionCache = {}
+local macroCache = {}
+local spellNameCache = {}
+local spellMacroCache = {}
+local buttonBindings
+local buttonActions
+local actionsChanged, scanActions, checkMacros, checkButtons, bindingsChanged
+
+-- Full reset for world entry, explicit diagnostics, or disabling the feature.
 function Keybinds:ClearCache()
     wipe(self._cache)
+    wipe(actionCache)
+    wipe(macroCache)
+    wipe(spellNameCache)
+    wipe(spellMacroCache)
+    buttonBindings = nil
+    buttonActions = nil
+    actionsChanged, scanActions, checkMacros, checkButtons, bindingsChanged = nil, nil, nil, nil, nil
+end
+
+-- ACTIONBAR_SLOT_CHANGED is also a state notification, not proof that the
+-- action was replaced. Compare only the inputs our resolver uses. The common
+-- unchanged case allocates nothing and never touches the resolved key cache.
+local function RefreshActionSlot(slot)
+    local actionType, actionID = GetActionInfo(slot)
+    local old = actionCache[slot]
+    if old ~= nil and (old and old[1] or nil) == actionType
+        and (old and old[2] or nil) == actionID then
+        return false, actionType, actionID
+    end
+    actionCache[slot] = actionType and { actionType, actionID } or false
+    return true, actionType, actionID
+end
+
+local function GetCachedActionInfo(slot)
+    local action = actionCache[slot]
+    if action == nil then
+        local actionType, actionID = GetActionInfo(slot)
+        action = actionType and { actionType, actionID } or false
+        actionCache[slot] = action
+    end
+    if action then return action[1], action[2] end
+end
+
+local function GetCachedSpellName(spellID)
+    local name = spellNameCache[spellID]
+    if not name then
+        name = GetSpellInfo(spellID)
+        -- Don't retain missing data: the client may load it on a later query.
+        if name then spellNameCache[spellID] = name end
+    end
+    return name
 end
 
 -------------------------------------------------------------------------------
@@ -110,17 +161,89 @@ end
 
 -- Get the macro body across clients. Some builds return body as the third
 -- result, while others may expose it later in the return list.
-local function GetMacroBody(macroIndex)
+local function ReadMacroInfo(macroIndex)
+    local name, _, body, _, body5 = GetMacroInfo(macroIndex)
+    if type(body) ~= "string" then
+        body = type(body5) == "string" and body5 or nil
+    end
+    return name, body
+end
+
+local function GetMacroData(macroIndex)
     if not macroIndex then return nil end
 
-    local _, _, body, _, body5 = GetMacroInfo(macroIndex)
-    if type(body) == "string" then
-        return body
+    local cached = macroCache[macroIndex]
+    if cached then return cached end
+
+    local name, body = ReadMacroInfo(macroIndex)
+    if body then
+        cached = { name = name, body = body }
+        macroCache[macroIndex] = cached
+        return cached
     end
-    if type(body5) == "string" then
-        return body5
-    end
+    -- Unloaded macro bodies must remain retryable, not a persistent miss.
     return nil
+end
+
+-- Editing a macro keeps its action-slot ID. Compare names and bodies before
+-- invalidating results, since UPDATE_MACROS may repeat without an edit.
+local function RefreshMacros()
+    local changed = false
+    local checked = {}
+    local function check(macroIndex)
+        if checked[macroIndex] then return end
+        checked[macroIndex] = true
+        local old = macroCache[macroIndex]
+        local name, body = ReadMacroInfo(macroIndex)
+        if old and old.name == name and old.body == body then return end
+        if not old and not body then return end
+        if old then spellMacroCache[old.body] = nil end
+        macroCache[macroIndex] = body and { name = name, body = body } or nil
+        changed = true
+    end
+    for macroIndex in pairs(macroCache) do check(macroIndex) end
+    for _, action in pairs(actionCache) do
+        if action and action[1] == "macro" then check(action[2]) end
+    end
+    return changed
+end
+
+-- Returns whether a deferred input check/refresh is needed. Positive slot
+-- notifications take the fast path; slot 0 means the client supplied no
+-- specific slot, so it requires a coalesced comparison of all action IDs.
+function Keybinds:OnActionBarEvent(event, slot)
+    if event == "ACTIONBAR_SLOT_CHANGED" then
+        if type(slot) == "number" and slot > 0 then
+            local changed, actionType, actionID = RefreshActionSlot(slot)
+            -- Missing macro data can finish loading without changing its slot.
+            if not changed and actionType == "macro" and not macroCache[actionID] then
+                changed = GetMacroData(actionID) ~= nil
+            end
+            if not changed then return false end
+            actionsChanged = true
+            checkButtons = true
+        else
+            scanActions = true
+        end
+    elseif event == "UPDATE_MACROS" then
+        checkMacros = true
+    elseif event == "UPDATE_BINDINGS" then
+        bindingsChanged = true
+        checkButtons = true
+    else
+        -- A bar may move actions between physical buttons when forms/pages
+        -- change. Re-read that map after its secure state update has settled.
+        checkButtons = true
+        if event == "ACTIONBAR_PAGE_CHANGED" or event == "UPDATE_BONUS_ACTIONBAR" then
+            scanActions = true
+        end
+    end
+    return true
+end
+
+local function GetMacroBody(macroIndex)
+    local data = GetMacroData(macroIndex)
+    return data and data.body
 end
 
 -- Check if an action slot's icon matches a spell's icon
@@ -155,8 +278,8 @@ local function SpellsMatch(spellID1, spellID2)
     if not spellID1 or not spellID2 then return false end
     
     -- Compare by spell name to handle different ranks
-    local name1 = GetSpellInfo(spellID1)
-    local name2 = GetSpellInfo(spellID2)
+    local name1 = GetCachedSpellName(spellID1)
+    local name2 = GetCachedSpellName(spellID2)
     
     return name1 and name2 and name1 == name2
 end
@@ -219,9 +342,7 @@ local function MacroCommandFromLine(line)
     return nil
 end
 
-local function MacroSegmentSpellScore(segment, targetNameLower, baseScore)
-    if not segment or not targetNameLower then return nil end
-
+local function NormalizeSpellSegment(segment)
     local stripped = StripMacroConditionals(segment:lower())
     stripped = stripped:gsub("[,;]", " ")
 
@@ -230,21 +351,15 @@ local function MacroSegmentSpellScore(segment, targetNameLower, baseScore)
         stripped = stripped:gsub("^%s*[%w_:]+=%S+%s+", "", 1)
     end
 
-    if TextContainsSpellName(stripped, targetNameLower) then
-        return baseScore - MacroConditionPenalty(segment)
-    end
-    return nil
+    return stripped
 end
 
-local function MacroBodySpellScore(body, targetSpellID)
-    if not body or not targetSpellID then return nil end
-
-    local targetName = GetSpellInfo(targetSpellID)
-    if not targetName then return nil end
-
-    local targetNameLower = targetName:lower()
-    local bestScore
-    local tooltipMatches = false
+-- Parse a macro's spell commands once, rather than repeating string matching,
+-- conditional stripping and scoring setup for every displayed spell.
+local function GetSpellMacroSegments(body)
+    local segments = spellMacroCache[body]
+    if segments then return segments end
+    segments = {}
     for line in body:gmatch("[^\r\n]+") do
         local command, args = MacroCommandFromLine(line)
         local baseScore
@@ -258,14 +373,33 @@ local function MacroBodySpellScore(body, targetSpellID)
 
         if baseScore and args then
             for segment in args:gmatch("[^;]+") do
-                local score = MacroSegmentSpellScore(segment, targetNameLower, baseScore)
-                if score then
-                    if command == "#showtooltip" then
-                        tooltipMatches = true
-                    elseif not bestScore or score > bestScore then
-                        bestScore = score
-                    end
-                end
+                segments[#segments + 1] = {
+                    text = NormalizeSpellSegment(segment),
+                    score = baseScore - MacroConditionPenalty(segment),
+                    tooltip = command == "#showtooltip",
+                }
+            end
+        end
+    end
+    spellMacroCache[body] = segments
+    return segments
+end
+
+local function MacroBodySpellScore(body, targetSpellID)
+    if not body or not targetSpellID then return nil end
+
+    local targetName = GetCachedSpellName(targetSpellID)
+    if not targetName then return nil end
+
+    local targetNameLower = targetName:lower()
+    local bestScore
+    local tooltipMatches = false
+    for _, segment in ipairs(GetSpellMacroSegments(body)) do
+        if TextContainsSpellName(segment.text, targetNameLower) then
+            if segment.tooltip then
+                tooltipMatches = true
+            elseif not bestScore or segment.score > bestScore then
+                bestScore = segment.score
             end
         end
     end
@@ -290,13 +424,13 @@ local function MacroSpellAPIScore(macroIndex, targetSpellID)
         if macroSpellID == targetSpellID then
             return 70
         end
-        local macroName = GetSpellInfo(macroSpellID)
-        local targetName = GetSpellInfo(targetSpellID)
+        local macroName = GetCachedSpellName(macroSpellID)
+        local targetName = GetCachedSpellName(targetSpellID)
         if macroName and targetName and macroName == targetName then
             return 65
         end
     elseif type(first) == "string" then
-        local targetName = GetSpellInfo(targetSpellID)
+        local targetName = GetCachedSpellName(targetSpellID)
         if targetName and first == targetName then
             return 60
         end
@@ -316,8 +450,8 @@ local function MacroSpellScore(macroIndex, targetSpellID, slot)
 
     local score = MacroBodySpellScore(body, targetSpellID)
     if score then
-        local macroName = GetMacroInfo(macroIndex)
-        local targetName = GetSpellInfo(targetSpellID)
+        local macroName = GetMacroData(macroIndex).name
+        local targetName = GetCachedSpellName(targetSpellID)
         if macroName and targetName then
             local macroLower = macroName:lower()
             local targetLower = targetName:lower()
@@ -333,7 +467,7 @@ local function MacroSpellScore(macroIndex, targetSpellID, slot)
 end
 
 local function GetSlotSpellScore(slot, targetSpellID)
-    local actionType, actionID = GetActionInfo(slot)
+    local actionType, actionID = GetCachedActionInfo(slot)
 
     if actionType == "spell" then
         if actionID == targetSpellID then
@@ -433,7 +567,7 @@ local function MacroItemScore(macroIndex, targetItemID)
 end
 
 local function GetSlotItemScore(slot, targetItemID)
-    local actionType, actionID = GetActionInfo(slot)
+    local actionType, actionID = GetCachedActionInfo(slot)
 
     if actionType == "item" and tonumber(actionID) == targetItemID then
         return 94, false
@@ -495,7 +629,7 @@ end
 
 -- Check if an action slot activates an inventory slot directly.
 local function SlotContainsInventorySlot(slot, inventorySlot, equippedItemID)
-    local actionType, actionID = GetActionInfo(slot)
+    local actionType, actionID = GetCachedActionInfo(slot)
 
     if actionType == "item" and equippedItemID and tonumber(actionID) == equippedItemID then
         return 94, false
@@ -614,10 +748,12 @@ local function GetDefaultUIKeybind(slot)
     return nil
 end
 
--- Try to get keybind by scanning all visible action buttons for a matching action
--- This is a fallback that works with any action bar addon
-local function GetKeybindByButtonScan(targetSlot)
-    -- Common button name patterns used by various addons
+-- Button names are static; button objects/actions can change as bars are loaded
+-- or paged. Keep the names, but resolve current objects/actions each generation.
+local buttonNames
+local function GetButtonNames()
+    if buttonNames then return buttonNames end
+    buttonNames = {}
     local buttonPatterns = {
         "BT4Button%d",           -- Bartender4
         "ActionButton%d",        -- Default UI
@@ -629,39 +765,82 @@ local function GetKeybindByButtonScan(targetSlot)
         "DominosActionButton%d", -- Dominos
     }
     
-    -- Check numbered buttons 1-12 for each pattern
     for _, pattern in ipairs(buttonPatterns) do
         if pattern:find("%%d.*%%d") then
-            -- Two %d pattern (like ElvUI)
             for bar = 1, 10 do
                 for btn = 1, 12 do
-                    local buttonName = pattern:format(bar, btn)
-                    local button = _G[buttonName]
-                    if button and GetButtonAction(button) == targetSlot then
-                        -- Found the button, now get its keybind
-                        local key = GetBindingKey("CLICK " .. buttonName .. ":LeftButton")
-                            or GetBindingKey("CLICK " .. buttonName .. ":Keybind")
-                        if key then return key end
-                    end
+                    buttonNames[#buttonNames + 1] = pattern:format(bar, btn)
                 end
             end
         else
-            -- Single %d pattern
             for i = 1, 180 do
-                local buttonName = pattern:format(i)
-                local button = _G[buttonName]
-                if button then
-                    if GetButtonAction(button) == targetSlot then
-                        local key = GetBindingKey("CLICK " .. buttonName .. ":LeftButton")
-                            or GetBindingKey("CLICK " .. buttonName .. ":Keybind")
-                        if key then return key end
-                    end
-                end
+                buttonNames[#buttonNames + 1] = pattern:format(i)
             end
         end
     end
-    
-    return nil
+    return buttonNames
+end
+
+local function BuildButtonBindings()
+    local bindings = {}
+    local actions = {}
+    for _, buttonName in ipairs(GetButtonNames()) do
+        local button = _G[buttonName]
+        local action = GetButtonAction(button)
+        if button then actions[buttonName] = action or false end
+        if action and not bindings[action] then
+            local key = GetBindingKey("CLICK " .. buttonName .. ":LeftButton")
+                or GetBindingKey("CLICK " .. buttonName .. ":Keybind")
+            -- Preserve the old pattern order and first successful binding.
+            if key then bindings[action] = key end
+        end
+    end
+    return bindings, actions
+end
+
+local function GetKeybindByButtonScan(targetSlot)
+    if not buttonBindings then buttonBindings, buttonActions = BuildButtonBindings() end
+    return buttonBindings[targetSlot]
+end
+
+local function MapsEqual(a, b)
+    if not a or not b then return false end
+    for key, value in pairs(a) do if b[key] ~= value then return false end end
+    for key, value in pairs(b) do if a[key] ~= value then return false end end
+    return true
+end
+
+-- Process only the input categories marked dirty by events. True means keys
+-- may have changed and the HUD needs refreshing; false leaves every displayed
+-- key and cached spell/macro score alone.
+function Keybinds:RefreshCache()
+    local changed = actionsChanged or bindingsChanged or false
+    if scanActions then
+        local maxSlots = _G["Bartender4"] and MAX_SLOTS_BARTENDER4 or MAX_SLOTS_DEFAULT
+        for slot = 1, maxSlots do
+            local slotChanged, actionType, actionID = RefreshActionSlot(slot)
+            if not slotChanged and actionType == "macro" and not macroCache[actionID] then
+                slotChanged = GetMacroData(actionID) ~= nil
+            end
+            if slotChanged then
+                changed = true
+                checkButtons = true
+            end
+        end
+    end
+    if checkMacros and RefreshMacros() then changed = true end
+    if checkButtons then
+        local oldBindings, oldActions = buttonBindings, buttonActions
+        buttonBindings, buttonActions = BuildButtonBindings()
+        -- Action changes also matter for ElvUI's bindstring fallback, even
+        -- when no button has a CLICK binding and the binding map is empty.
+        if not MapsEqual(oldBindings, buttonBindings) or not MapsEqual(oldActions, buttonActions) then
+            changed = true
+        end
+    end
+    actionsChanged, scanActions, checkMacros, checkButtons, bindingsChanged = nil, nil, nil, nil, nil
+    if changed then wipe(self._cache) end
+    return changed
 end
 
 -- Get the keybind for a specific action slot, handling different action bar addons

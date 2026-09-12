@@ -1,5 +1,10 @@
 # VeevHUD Changelog
 
+## [1.0.229] - 2026-09-12
+
+### Fixed
+- **Stuttering with keybind text enabled** — Fixed severe combat stuttering reported on Druid and Shaman. Keybind labels now reuse cached action-bar and macro data instead of repeatedly rescanning unchanged bars. Labels still update when you move spells, edit macros, change bindings, or switch forms and action-bar pages. *(Thanks Soveliss for reporting)*
+
 ## [1.0.228] - 2026-08-05
 
 ### Added

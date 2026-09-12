@@ -223,6 +223,7 @@ function CooldownIcons:Initialize()
     self.Events:RegisterEvent(self, "UPDATE_BINDINGS", self.OnBindingsChanged)
     self.Events:RegisterEvent(self, "UPDATE_MACROS", self.OnActionBarChanged)
     self.Events:RegisterEvent(self, "ACTIONBAR_PAGE_CHANGED", self.OnActionBarChanged)
+    self.Events:RegisterEvent(self, "UPDATE_BONUS_ACTIONBAR", self.OnActionBarChanged)
     self.Events:RegisterEvent(self, "ACTIONBAR_SHOWGRID", self.OnActionBarChanged)
     self.Events:RegisterEvent(self, "ACTIONBAR_HIDEGRID", self.OnActionBarChanged)
 
@@ -313,15 +314,31 @@ function CooldownIcons:OnRangeUpdate()
 end
 
 function CooldownIcons:OnActionBarChanged(event, slot)
-    -- Action bar slot changed - clear keybind cache and update
-    addon.Keybinds:ClearCache()
-    self:UpdateAllKeybindText()
+    if addon.db.profile.icons.showKeybindText == "none" then
+        addon.Keybinds:ClearCache()
+        return
+    end
+    if addon.Keybinds:OnActionBarEvent(event, slot) then
+        self:QueueKeybindRefresh()
+    end
 end
 
 function CooldownIcons:OnBindingsChanged()
-    -- Keybindings changed - clear cache and update
-    addon.Keybinds:ClearCache()
-    self:UpdateAllKeybindText()
+    self:OnActionBarChanged("UPDATE_BINDINGS")
+end
+
+function CooldownIcons:QueueKeybindRefresh()
+    -- Slot/macro/form events arrive in bursts. Keep one bounded refresh pending
+    -- (not a trailing debounce that can starve during continuous changes), and
+    -- let action-bar addons finish paging their buttons before reading them.
+    if self._keybindRefreshPending then return end
+    self._keybindRefreshPending = true
+    C_Timer.After(0.1, function()
+        self._keybindRefreshPending = nil
+        if addon.Keybinds:RefreshCache() then
+            self:UpdateAllKeybindText()
+        end
+    end)
 end
 
 -- Lightweight handler for CURRENT_SPELL_CAST_CHANGED

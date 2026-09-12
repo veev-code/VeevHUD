@@ -47,6 +47,9 @@ jobs:
           fi
           echo "All Lua files pass syntax check"
 
+      - name: Keybind regression checks
+        run: lua5.1 Tools/test_keybinds.lua
+
       - name: Locale consistency check
         run: python3 Tools/check_locales.py
 

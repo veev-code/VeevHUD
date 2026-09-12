@@ -12,7 +12,7 @@
 ## Notes-zhCN: 受 WeakAuras 启发的冷却时间、增益/减益与资源 HUD。所有职业开箱即用，无需任何配置。
 ## Notes-zhTW: 受 WeakAuras 啟發的冷卻時間、增益/減益與資源 HUD。所有職業開箱即用，無需任何設定。
 ## Author: Veev
-## Version: 1.0.228
+## Version: 1.0.229
 ## IconTexture: Interface\Icons\Spell_Nature_Reincarnation
 ## SavedVariables: VeevHUDDB, VeevHUDLog
 ## OptionalDeps: Ace3, LibSharedMedia-3.0, AceGUI-3.0-SharedMediaWidgets, LibDualSpec-1.0, Masque, LibSpellDB
