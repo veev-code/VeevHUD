@@ -4439,12 +4439,10 @@ function Options:BuildBuffRemindersOptions()
 							order = 10,
 							width = "full",
 						}
-						-- Build sorting with default (first in group) at the top
+						-- Sort in group order
 						local prioritySorting = {}
-						local defaultPriority = groupInfo.spells[1]
-						table.insert(prioritySorting, defaultPriority)
 						for _, gSpellID in ipairs(groupInfo.spells) do
-							if gSpellID ~= defaultPriority and priorityValues[gSpellID] then
+							if priorityValues[gSpellID] then
 								table.insert(prioritySorting, gSpellID)
 							end
 						end
@@ -4461,7 +4459,9 @@ function Options:BuildBuffRemindersOptions()
 								if cfg and cfg.priority then
 									return cfg.priority
 								end
-								return defaultPriority
+								-- Resolved per call: the default moves when an upgrade
+								-- is learned (Demon Skin -> Demon Armor at level 20)
+								return (brModule and brModule:GetDefaultGroupSpell(groupName)) or groupInfo.spells[1]
 							end,
 							set = function(_, value)
 								setBRSpellConfig(spellID, "priority", value)

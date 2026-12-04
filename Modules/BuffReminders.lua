@@ -1081,6 +1081,8 @@ function BuffReminders:ShouldRemind(reminder)
                 groupSpells = reminder.splitSelfSpells
             elseif reminder.splitMode == SPLIT_MODE.ALLY then
                 groupSpells = nil  -- Single spell, no group search
+            elseif groupInfo.relationship == "exclusive" then
+                groupSpells = self:FilterSupersededSpells(groupInfo.spells)
             else
                 groupSpells = groupInfo.spells
             end
@@ -1502,7 +1504,9 @@ function BuffReminders:OnUpdate()
                         elseif reminder.buffGroup then
                             local groupInfo = self.LibSpellDB.BuffGroups[reminder.buffGroup]
                             if groupInfo then
-                                found, remaining, stacks = self:IsBuffGroupOnUnit("player", groupInfo.spells)
+                                local spells = groupInfo.relationship == "exclusive"
+                                    and self:FilterSupersededSpells(groupInfo.spells) or groupInfo.spells
+                                found, remaining, stacks = self:IsBuffGroupOnUnit("player", spells)
                             end
                         else
                             found, remaining, stacks = self:IsBuffOnUnit("player", spellID)
@@ -1532,6 +1536,49 @@ function BuffReminders:OnUpdate()
     -- Update visible icons
     self:UpdateVisibleIcons(alertList)
     self._bagDirty = false
+end
+
+-- True when the spell's upgrade (LibSpellDB supersededBy) is known, e.g.
+-- Demon Skin once Demon Armor is learned. Both stay in the spellbook, so
+-- group-order suggestions must skip the obsolete one.
+function BuffReminders:IsSupersededSpell(spellID)
+    local upgradeID = self.LibSpellDB:GetSupersededBy(spellID)
+    if not upgradeID then return false end
+    local hr = self.LibSpellDB:GetHighestKnownRank(upgradeID)
+    return (hr and IsSpellKnown(hr)) or false
+end
+
+-- Group spells minus superseded ones, so an obsolete buff (Demon Skin still
+-- up after learning Demon Armor) doesn't satisfy the reminder. Returns the
+-- input table unchanged (no allocation) when nothing is superseded.
+function BuffReminders:FilterSupersededSpells(spells)
+    local filtered
+    for i, gSpellID in ipairs(spells) do
+        if self:IsSupersededSpell(gSpellID) then
+            if not filtered then
+                filtered = {}
+                for j = 1, i - 1 do filtered[j] = spells[j] end
+            end
+        elseif filtered then
+            filtered[#filtered + 1] = gSpellID
+        end
+    end
+    return filtered or spells
+end
+
+-- Default suggestion for an exclusive group when no priority is set: the
+-- first known, non-superseded spell in group order (group's first spell if
+-- none is known). Also shown as the Priority dropdown's default in Options.
+function BuffReminders:GetDefaultGroupSpell(groupName)
+    local groupInfo = self.LibSpellDB.BuffGroups[groupName]
+    if not groupInfo then return nil end
+    for _, gSpellID in ipairs(groupInfo.spells) do
+        local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
+        if hr and IsSpellKnown(hr) and not self:IsSupersededSpell(gSpellID) then
+            return gSpellID
+        end
+    end
+    return groupInfo.spells[1]
 end
 
 -- Determine the best spell to show for a buff group
@@ -1591,16 +1638,17 @@ function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID)
             return prioritySpellID
         end
 
-        -- Otherwise find any uncovered spell; fall back to priority or group default
+        -- Otherwise find any uncovered spell; fall back to priority or group default.
+        -- Superseded spells (Demon Skin once Demon Armor is known) are never suggested.
         for _, gSpellID in ipairs(groupInfo.spells) do
             local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
-            if hr and IsSpellKnown(hr) then
+            if hr and IsSpellKnown(hr) and not self:IsSupersededSpell(gSpellID) then
                 if not self:IsBuffOnUnit("player", gSpellID) then
                     return gSpellID
                 end
             end
         end
-        return prioritySpellID or defaultSpellID
+        return prioritySpellID or self:GetDefaultGroupSpell(groupName) or defaultSpellID
     end
     
     return defaultSpellID

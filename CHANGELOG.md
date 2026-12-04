@@ -1,5 +1,13 @@
 # VeevHUD Changelog
 
+## [1.0.230] - 2026-12-04
+
+### Fixed
+- **Warlock armor reminder stuck on Demon Skin** — After learning Demon Armor at level 20, the Buff Reminders icon and click-to-cast kept suggesting Demon Skin, and an old Demon Skin buff still counted as your armor. Demon Armor is now suggested once you know it, and a leftover Demon Skin triggers the reminder so you can upgrade. Mages get the same treatment for Frost Armor once Ice Armor is learned. The Priority dropdown's default now shows the spell that will actually be suggested. *(Thanks Zeeyaz for reporting)*
+
+### LibSpellDB Updates
+- Demon Skin and Frost Armor are now marked as replaced by Demon Armor and Ice Armor, so addons know to stop suggesting them once the upgrade is learned.
+
 ## [1.0.229] - 2026-09-12
 
 ### Fixed
