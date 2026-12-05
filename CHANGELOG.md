@@ -1,5 +1,19 @@
 # VeevHUD Changelog
 
+## [1.0.231] - 2026-12-05
+
+### Fixed
+- **Warlock armor reminder still stuck on Demon Skin (Classic Era, Season of Discovery, vanilla Anniversary)** — The 1.0.230 fix didn't reach vanilla-phase realms: Fel Armor doesn't exist there, which made VeevHUD wrongly split the Warlock armor reminder into "self" and "ally" parts, always showing Demon Skin and hiding the Priority dropdown. Buff groups now ignore spells your game version doesn't have, so the reminder suggests Demon Armor once learned and the Priority dropdown is back. Mage armors and Shaman shields had the same wrong split on these realms and are fixed too. *(Thanks Zeeyaz for reporting)*
+- **Shaman shield reminders suggesting an unlearned shield** — When the shield reminder is split (Earth Shield for allies, Lightning/Water Shield for yourself), the self reminder could show Water Shield before you learned it. It now suggests a shield you actually know, and the Priority dropdown chooses between your self shields.
+- **Season of Discovery runes in Buff Reminders** — Engraved rune abilities (such as Water Shield and Earth Shield) now count as known, so reminders, click-to-cast, and the "show only known spells" option include them.
+- **Expiring armor or shield swapped instead of refreshed** — When your active buff in a group (for example Ice Armor) was about to expire, the reminder could suggest a different spell from the group. When the reminder tracks only you, it now suggests refreshing the one you have.
+
+### Changed
+- **Season of Discovery Fel Armor joins the Warlock armor reminder** — Fel Armor is now part of the Warlock armor group (and its default choice once learned) instead of a separate reminder. Saved settings from a Fel Armor reminder you had turned on carry over. If you had turned the Warlock armor reminder off to use the old Fel Armor one instead, turn the Warlock armor reminder back on.
+
+### LibSpellDB Updates
+- Season of Discovery Fel Armor is now in the Warlock armor buff group, ordered ahead of Demon Armor.
+
 ## [1.0.230] - 2026-12-04
 
 ### Fixed

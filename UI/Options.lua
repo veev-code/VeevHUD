@@ -4116,7 +4116,7 @@ function Options:BuildBuffRemindersOptions()
 								end
 							end
 						else
-							local repID = groupInfo.spells[1]
+							local repID = brModule and brModule:GetGroupRepresentative(groupName) or groupInfo.spells[1]
 							local repData = LibSpellDB:GetSpellInfo(repID)
 							if repData then
 								table.insert(entries, { spellID = repID, data = repData, groupName = groupName })
@@ -4155,7 +4155,12 @@ function Options:BuildBuffRemindersOptions()
 			entries = filteredEntries
 		end
 
-		-- Filter to only known spells when showOnlyKnown is enabled
+		-- Filter to only known spells when showOnlyKnown is enabled.
+		-- Rune-aware (SoD engraved runes fail the native IsSpellKnown).
+		local function isKnown(id)
+			if brModule then return brModule:IsKnownSpell(id) end
+			return IsSpellKnown(id)
+		end
 		if addon.db.profile.buffReminders.showOnlyKnown then
 			local knownEntries = {}
 			for _, entry in ipairs(entries) do
@@ -4165,7 +4170,7 @@ function Options:BuildBuffRemindersOptions()
 					if entry.splitMode == SM.SELF and entry.splitSelfSpells then
 						for _, gSpellID in ipairs(entry.splitSelfSpells) do
 							local hr = LibSpellDB:GetHighestKnownRank(gSpellID)
-							if hr and IsSpellKnown(hr) then
+							if hr and isKnown(hr) then
 								known = true
 								break
 							end
@@ -4173,7 +4178,7 @@ function Options:BuildBuffRemindersOptions()
 					else
 						-- Ally split: check the single spell
 						local hr = LibSpellDB:GetHighestKnownRank(entry.spellID)
-						known = hr and IsSpellKnown(hr)
+						known = hr and isKnown(hr)
 					end
 				elseif entry.groupName then
 					local groupInfo = LibSpellDB.BuffGroups[entry.groupName]
@@ -4185,7 +4190,7 @@ function Options:BuildBuffRemindersOptions()
 						else
 							for _, gSpellID in ipairs(groupInfo.spells) do
 								local hr = LibSpellDB:GetHighestKnownRank(gSpellID)
-								if hr and IsSpellKnown(hr) then
+								if hr and isKnown(hr) then
 									known = true
 									break
 								end
@@ -4194,7 +4199,7 @@ function Options:BuildBuffRemindersOptions()
 					end
 				else
 					local hr = LibSpellDB:GetHighestKnownRank(entry.spellID)
-					known = hr and IsSpellKnown(hr)
+					known = hr and isKnown(hr)
 				end
 				if known then
 					table.insert(knownEntries, entry)
@@ -4420,56 +4425,63 @@ function Options:BuildBuffRemindersOptions()
 				end
 
 				-- Add priority selector for exclusive buff groups (always on its own line).
-				-- Skip for weapon enchant groups and split entries — split groups already
-				-- show the correct spell directly, so priority selection is not needed.
-				if groupName and not entry.splitMode then
+				-- Skip for weapon enchant groups and ALLY split entries (one spell each).
+				-- SELF split entries choose among their self spells only.
+				if groupName and entry.splitMode ~= SM.ALLY then
 					local groupInfo = LibSpellDB.BuffGroups[groupName]
+					local candidateSpells = entry.splitSelfSpells  -- nil = whole group
 					if groupInfo and groupInfo.relationship == "exclusive" and not groupInfo.weaponEnchant then
 						local priorityValues = {}
-						for _, gSpellID in ipairs(groupInfo.spells) do
+						for _, gSpellID in ipairs(candidateSpells or groupInfo.spells) do
 							local gData = LibSpellDB:GetSpellInfo(gSpellID)
 							if gData then
 								priorityValues[gSpellID] = gData.name or L["Spell %s"]:format(gSpellID)
 							end
 						end
-						-- Line break before priority to keep layout consistent
-						args[spellKey].args.priorityBreak = {
-							type = "description",
-							name = "",
-							order = 10,
-							width = "full",
-						}
 						-- Sort in group order
 						local prioritySorting = {}
-						for _, gSpellID in ipairs(groupInfo.spells) do
+						for _, gSpellID in ipairs(candidateSpells or groupInfo.spells) do
 							if priorityValues[gSpellID] then
 								table.insert(prioritySorting, gSpellID)
 							end
 						end
 
-						args[spellKey].args.priority = {
-							type = "select",
-							name = L["Priority"],
-							desc = L["Which spell to remind first when no buff from this group is active."],
-							values = priorityValues,
-							sorting = prioritySorting,
-							disabled = isSpellDisabled,
-							get = function()
-								local cfg = getBRSpellConfig(spellID)
-								if cfg and cfg.priority then
-									return cfg.priority
-								end
-								-- Resolved per call: the default moves when an upgrade
-								-- is learned (Demon Skin -> Demon Armor at level 20)
-								return (brModule and brModule:GetDefaultGroupSpell(groupName)) or groupInfo.spells[1]
-							end,
-							set = function(_, value)
-								setBRSpellConfig(spellID, "priority", value)
-								Options:ApplySettingChange("buffReminders.spellConfig")
-							end,
-							order = 11,
-							width = 1.2,
-						}
+						-- Only a real choice gets a dropdown (Era Shaman shields: Lightning Shield only)
+						if #prioritySorting > 1 then
+							-- Line break before priority to keep layout consistent
+							args[spellKey].args.priorityBreak = {
+								type = "description",
+								name = "",
+								order = 10,
+								width = "full",
+							}
+
+							args[spellKey].args.priority = {
+								type = "select",
+								name = L["Priority"],
+								desc = L["Which spell to remind first when no buff from this group is active."],
+								values = priorityValues,
+								sorting = prioritySorting,
+								disabled = isSpellDisabled,
+								get = function()
+									local cfg = getBRSpellConfig(spellID)
+									-- A superseded saved priority is ignored at runtime, so show the default
+									if cfg and cfg.priority and priorityValues[cfg.priority]
+										and not (brModule and brModule:IsSupersededSpell(cfg.priority)) then
+										return cfg.priority
+									end
+									-- Resolved per call: the default moves when an upgrade
+									-- is learned (Demon Skin -> Demon Armor at level 20)
+									return (brModule and brModule:GetDefaultGroupSpell(groupName, candidateSpells)) or spellID
+								end,
+								set = function(_, value)
+									setBRSpellConfig(spellID, "priority", value)
+									Options:ApplySettingChange("buffReminders.spellConfig")
+								end,
+								order = 11,
+								width = 1.2,
+							}
+						end
 					end
 				end
 

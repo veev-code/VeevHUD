@@ -55,7 +55,7 @@ local Migrations = addon.Migrations
 -- Bump this when adding new migrations.
 -- Versions 1-4 are legacy (pre-dataVersion system). All users start at
 -- CURRENT_VERSION on first encounter, so legacy versions never run.
-local CURRENT_VERSION = 10
+local CURRENT_VERSION = 11
 
 -- Migration definitions, keyed by version number.
 -- Versions 1-4 (legacy) are intentionally omitted — they corresponded to:
@@ -214,6 +214,61 @@ local migrations = {
                 { text = L["Got It"] },
             },
         },
+    },
+
+    -- v11: SoD Fel Armor joined the Warlock armor buff group in LibSpellDB.
+    -- Its old standalone Buff Reminder was keyed by its own spellID; the
+    -- group's reminder is keyed by the group representative (Demon Skin), so
+    -- standalone settings would be silently orphaned. Carry them over.
+    -- Hardcoded IDs: a one-time key move has no generic LibSpellDB query.
+    [11] = {
+        run = function(db)
+            local OLD_KEY = 403619   -- SoD Fel Armor (old standalone reminder)
+            local GROUP_KEY = 687    -- WARLOCK_ARMOR representative (Demon Skin)
+            local profile = db.profile
+            if not profile then return end
+
+            -- Only explicitly saved entries are moved. Whether a default
+            -- (untouched) Fel Armor reminder was on can't be inferred safely here:
+            -- the profile is shared across characters and data migrations may
+            -- re-run, so the release notes cover that case instead.
+            local spellConfig = profile.buffReminders and profile.buffReminders.spellConfig
+            local soundConfig = profile.buffReminderSoundConfig
+            local specKeys = {}
+            for specKey in pairs(spellConfig or {}) do specKeys[specKey] = true end
+            for specKey in pairs(soundConfig or {}) do specKeys[specKey] = true end
+
+            for specKey in pairs(specKeys) do
+                local specConfig = spellConfig and spellConfig[specKey]
+                local old = specConfig and specConfig[OLD_KEY]
+                local oldDisabled = type(old) == "table" and old.enabled == false
+
+                if type(old) == "table" then
+                    local group = specConfig[GROUP_KEY]
+                    -- Fel Armor's reminder was kept on while the group's was off
+                    -- (or untouched): Fel Armor's settings become the group's.
+                    -- A disabled Fel Armor reminder is simply dropped.
+                    if not oldDisabled and (group == nil or group.enabled == false) then
+                        local merged = {}
+                        for k, v in pairs(old) do merged[k] = v end
+                        merged.enabled = nil  -- back to the default (on)
+                        if group and group.priority ~= nil then merged.priority = group.priority end
+                        specConfig[GROUP_KEY] = next(merged) and merged or nil
+                    end
+                    specConfig[OLD_KEY] = nil
+                end
+
+                -- A sound chosen for a Fel Armor reminder that was on moves to the
+                -- group when the group has none; otherwise it is dropped.
+                local specSounds = soundConfig and soundConfig[specKey]
+                if specSounds and specSounds[OLD_KEY] ~= nil then
+                    if not oldDisabled and specSounds[GROUP_KEY] == nil then
+                        specSounds[GROUP_KEY] = specSounds[OLD_KEY]
+                    end
+                    specSounds[OLD_KEY] = nil
+                end
+            end
+        end,
     },
 
     -- v10: Aura Tracker bar display mode

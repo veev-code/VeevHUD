@@ -109,14 +109,21 @@ function BuffReminders:GetMixedTargetSplit(groupName)
 
     local selfSpells, allySpells = {}, {}
     for _, gSpellID in ipairs(groupInfo.spells) do
-        local at = LibSpellDB:GetAuraTarget(gSpellID)
-        if at == "self" then
-            table.insert(selfSpells, gSpellID)
-        else
-            -- "ally", "none", or nil all go into allySpells — only explicitly
-            -- "self" spells are self-only. This prevents raid-wide buffs like
-            -- Greater Blessings (auraTarget="none") from being misclassified.
-            table.insert(allySpells, gSpellID)
+        -- Skip group members LibSpellDB didn't register on this client (other
+        -- game versions, SoD runes off-SoD). With no data their auraTarget is
+        -- nil, which would file them as ally spells and force a bogus split:
+        -- e.g. Fel Armor on vanilla split WARLOCK_ARMOR, so the reminder
+        -- always showed Demon Skin and Options hid the Priority dropdown.
+        if LibSpellDB:GetSpellInfo(gSpellID) then
+            local at = LibSpellDB:GetAuraTarget(gSpellID)
+            if at == "self" then
+                table.insert(selfSpells, gSpellID)
+            else
+                -- "ally", "none", or nil all go into allySpells — only explicitly
+                -- "self" spells are self-only. This prevents raid-wide buffs like
+                -- Greater Blessings (auraTarget="none") from being misclassified.
+                table.insert(allySpells, gSpellID)
+            end
         end
     end
 
@@ -127,6 +134,21 @@ function BuffReminders:GetMixedTargetSplit(groupName)
 
     self._mixedTargetCache[groupName] = false
     return nil, nil
+end
+
+-- Representative spell for a non-split group: keys its per-spec config and
+-- sound, and fronts its Options entry. The first group spell registered on
+-- this client, so a member from another game version (Water Shield on
+-- vanilla) never becomes the key. Falls back to spells[1].
+function BuffReminders:GetGroupRepresentative(groupName)
+    local groupInfo = self.LibSpellDB and self.LibSpellDB.BuffGroups[groupName]
+    if not groupInfo then return nil end
+    for _, gSpellID in ipairs(groupInfo.spells) do
+        if self.LibSpellDB:GetSpellInfo(gSpellID) then
+            return gSpellID
+        end
+    end
+    return groupInfo.spells[1]
 end
 
 -------------------------------------------------------------------------------
@@ -368,7 +390,7 @@ function BuffReminders:BuildReminderList()
                         self.hasAllySplit = true
                     else
                         -- Normal: single reminder for the group
-                        local repSpellID = groupInfo.spells[1]
+                        local repSpellID = self:GetGroupRepresentative(groupName)
                         local repData = self.LibSpellDB:GetSpellInfo(repSpellID) or spellData
                         table.insert(self.reminders, {
                             spellID = repSpellID,
@@ -1078,7 +1100,7 @@ function BuffReminders:ShouldRemind(reminder)
         if groupInfo then
             -- Determine which spells to search
             if reminder.splitMode == SPLIT_MODE.SELF then
-                groupSpells = reminder.splitSelfSpells
+                groupSpells = self:FilterSupersededSpells(reminder.splitSelfSpells)
             elseif reminder.splitMode == SPLIT_MODE.ALLY then
                 groupSpells = nil  -- Single spell, no group search
             elseif groupInfo.relationship == "exclusive" then
@@ -1092,7 +1114,7 @@ function BuffReminders:ShouldRemind(reminder)
                 local firstKnown = nil
                 for _, gSpellID in ipairs(groupSpells) do
                     local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
-                    if hr and IsSpellKnown(hr) then
+                    if hr and self:IsKnownSpell(hr) then
                         if not firstKnown then
                             firstKnown = gSpellID
                         end
@@ -1125,7 +1147,7 @@ function BuffReminders:ShouldRemind(reminder)
         self.Utils:LogDebug("BuffReminders: " .. (spellData.name or spellID) .. " - no highest rank found")
         return false
     end
-    if not IsSpellKnown(highestRank) then
+    if not self:IsKnownSpell(highestRank) then
         self.Utils:LogDebug("BuffReminders: " .. (spellData.name or spellID) .. " - not known (rank " .. highestRank .. ")")
         return false
     end
@@ -1471,11 +1493,19 @@ function BuffReminders:OnUpdate()
                 -- Normal buff reminder
                 -- Determine which spell icon to show
                 local displaySpellID = spellID
+                local config = self:GetSpellConfig(spellID)
 
-                -- For non-split buff groups, show the best spell to cast.
-                -- Split reminders already show the correct spell directly.
-                if reminder.buffGroup and not reminder.splitMode then
-                    displaySpellID = self:GetBestSpellForGroup(reminder.buffGroup, spellID)
+                -- For buff groups, show the best spell to cast. A SELF split
+                -- reminder chooses among its self spells only (Lightning vs
+                -- Water Shield, never Earth Shield); an ALLY split reminder
+                -- tracks exactly one spell.
+                if reminder.buffGroup and reminder.splitMode ~= SPLIT_MODE.ALLY then
+                    local candidates = (reminder.splitMode == SPLIT_MODE.SELF) and reminder.splitSelfSpells or nil
+                    -- Party/raid tracking downsizes to the player when solo (CheckBuffOnGroup)
+                    local playerTracked = not config
+                        or (config.trackTarget or TRACK_TARGET.PLAYER) == TRACK_TARGET.PLAYER
+                        or not (IsInGroup() or IsInRaid())
+                    displaySpellID = self:GetBestSpellForGroup(reminder.buffGroup, spellID, candidates, playerTracked)
                 end
 
                 -- Get highest known rank for icon
@@ -1483,7 +1513,6 @@ function BuffReminders:OnUpdate()
 
                 -- Fetch remaining/stacks for text display (only meaningful
                 -- when buff exists but is expiring or low on stacks)
-                local config = self:GetSpellConfig(spellID)
                 local alertRemaining, alertStacks
                 if config then
                     local showTime = config.timeRemaining and config.timeRemaining > 0
@@ -1500,7 +1529,7 @@ function BuffReminders:OnUpdate()
                             stacks = reminder._allyStacks
                             found = remaining or stacks
                         elseif reminder.splitMode == SPLIT_MODE.SELF and reminder.splitSelfSpells then
-                            found, remaining, stacks = self:IsBuffGroupOnUnit("player", reminder.splitSelfSpells, true)
+                            found, remaining, stacks = self:IsBuffGroupOnUnit("player", self:FilterSupersededSpells(reminder.splitSelfSpells), true)
                         elseif reminder.buffGroup then
                             local groupInfo = self.LibSpellDB.BuffGroups[reminder.buffGroup]
                             if groupInfo then
@@ -1538,6 +1567,16 @@ function BuffReminders:OnUpdate()
     self._bagDirty = false
 end
 
+-- Rune-aware "does the player know this spell": SoD engraved rune abilities
+-- (Water Shield, Earth Shield runes) fail the native IsSpellKnown even when
+-- equipped, so equipped runes are checked first. Runs several times per tick,
+-- so it skips SpellTracker:CheckSpellKnown's logging spellbook-cache tier.
+function BuffReminders:IsKnownSpell(spellID)
+    local tracker = addon:GetModule("SpellTracker")
+    if tracker and tracker:IsActiveRuneSpell(spellID) then return true end
+    return IsSpellKnown(spellID) or (IsPlayerSpell and IsPlayerSpell(spellID)) or false
+end
+
 -- True when the spell's upgrade (LibSpellDB supersededBy) is known, e.g.
 -- Demon Skin once Demon Armor is learned. Both stay in the spellbook, so
 -- group-order suggestions must skip the obsolete one.
@@ -1545,7 +1584,7 @@ function BuffReminders:IsSupersededSpell(spellID)
     local upgradeID = self.LibSpellDB:GetSupersededBy(spellID)
     if not upgradeID then return false end
     local hr = self.LibSpellDB:GetHighestKnownRank(upgradeID)
-    return (hr and IsSpellKnown(hr)) or false
+    return (hr and self:IsKnownSpell(hr)) or false
 end
 
 -- Group spells minus superseded ones, so an obsolete buff (Demon Skin still
@@ -1567,22 +1606,29 @@ function BuffReminders:FilterSupersededSpells(spells)
 end
 
 -- Default suggestion for an exclusive group when no priority is set: the
--- first known, non-superseded spell in group order (group's first spell if
--- none is known). Also shown as the Priority dropdown's default in Options.
-function BuffReminders:GetDefaultGroupSpell(groupName)
+-- first known, non-superseded spell in group order (the group representative
+-- if none is known). Also shown as the Priority dropdown's default in Options.
+-- spells: optional candidate subset (a split reminder's splitSelfSpells);
+-- defaults to the whole group.
+function BuffReminders:GetDefaultGroupSpell(groupName, spells)
     local groupInfo = self.LibSpellDB.BuffGroups[groupName]
     if not groupInfo then return nil end
-    for _, gSpellID in ipairs(groupInfo.spells) do
+    for _, gSpellID in ipairs(spells or groupInfo.spells) do
         local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
-        if hr and IsSpellKnown(hr) and not self:IsSupersededSpell(gSpellID) then
+        if hr and self:IsKnownSpell(hr) and not self:IsSupersededSpell(gSpellID) then
             return gSpellID
         end
     end
-    return groupInfo.spells[1]
+    if spells then return spells[1] end
+    return self:GetGroupRepresentative(groupName)
 end
 
--- Determine the best spell to show for a buff group
-function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID)
+-- Determine the best spell to show for a buff group.
+-- spells: optional candidate subset for exclusive groups — a SELF split
+-- reminder passes its splitSelfSpells so it never suggests the ally spell.
+-- refreshActive: the reminder tracks only the player, so an active member
+-- means it fired on a time/stack threshold — suggest recasting that member.
+function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID, spells, refreshActive)
     local groupInfo = self.LibSpellDB.BuffGroups[groupName]
     if not groupInfo then return defaultSpellID end
     
@@ -1597,7 +1643,7 @@ function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID)
                     local at = self.LibSpellDB:GetAuraTarget(gSpellID)
                     if at == "none" then
                         -- "none" = raid-wide version
-                        if IsSpellKnown(self.LibSpellDB:GetHighestKnownRank(gSpellID)) then
+                        if self:IsKnownSpell(self.LibSpellDB:GetHighestKnownRank(gSpellID)) then
                             return gSpellID
                         end
                     end
@@ -1607,7 +1653,7 @@ function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID)
         -- Fall back to single-target version
         for _, gSpellID in ipairs(groupInfo.spells) do
             local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
-            if hr and IsSpellKnown(hr) then
+            if hr and self:IsKnownSpell(hr) then
                 return gSpellID
             end
         end
@@ -1616,19 +1662,42 @@ function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID)
         -- Priority (cfg.priority) wins when uncovered; otherwise pick the
         -- first uncovered spell in group order. If all are covered, fall
         -- back to priority or group default.
+        local candidates = spells or groupInfo.spells
         local db = addon.db and addon.db.profile and addon.db.profile.buffReminders
         local prioritySpellID = nil
         local specKey = addon.Database:GetSpecKey()
         local specConfig = specKey and db and db.spellConfig[specKey]
         if specConfig then
-            for _, gSpellID in ipairs(groupInfo.spells) do
+            for _, gSpellID in ipairs(candidates) do
                 local cfg = specConfig[gSpellID]
-                if cfg and cfg.priority then
+                -- A saved priority on a superseded spell (Demon Skin picked
+                -- before Demon Armor was learned) is ignored: group order wins.
+                -- So is one outside the candidate subset.
+                if cfg and cfg.priority and tContains(candidates, cfg.priority)
+                    and not self:IsSupersededSpell(cfg.priority) then
                     local hr = self.LibSpellDB:GetHighestKnownRank(cfg.priority)
-                    if hr and IsSpellKnown(hr) then
+                    if hr and self:IsKnownSpell(hr) then
                         prioritySpellID = cfg.priority
                         break
                     end
+                end
+            end
+        end
+
+        -- Refresh what's up (player tracking only): a member the player cast is
+        -- still active, so the reminder fired on its time/stack threshold —
+        -- recast it rather than swap to another member that would replace it.
+        -- Party/raid tracking fires for other members' gaps, so there the
+        -- configured priority still wins. Only registered, known, non-superseded
+        -- members count: buffs match by name, and another game version's ID
+        -- (TBC Molten Armor on SoD) shares the name but can't be cast.
+        if refreshActive then
+            for _, gSpellID in ipairs(candidates) do
+                if self.LibSpellDB:GetSpellInfo(gSpellID)
+                    and not self:IsSupersededSpell(gSpellID)
+                    and self:IsKnownSpell(self.LibSpellDB:GetHighestKnownRank(gSpellID))
+                    and self:IsBuffOnUnit("player", gSpellID, true) then
+                    return gSpellID
                 end
             end
         end
@@ -1640,15 +1709,15 @@ function BuffReminders:GetBestSpellForGroup(groupName, defaultSpellID)
 
         -- Otherwise find any uncovered spell; fall back to priority or group default.
         -- Superseded spells (Demon Skin once Demon Armor is known) are never suggested.
-        for _, gSpellID in ipairs(groupInfo.spells) do
+        for _, gSpellID in ipairs(candidates) do
             local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
-            if hr and IsSpellKnown(hr) and not self:IsSupersededSpell(gSpellID) then
+            if hr and self:IsKnownSpell(hr) and not self:IsSupersededSpell(gSpellID) then
                 if not self:IsBuffOnUnit("player", gSpellID) then
                     return gSpellID
                 end
             end
         end
-        return prioritySpellID or self:GetDefaultGroupSpell(groupName) or defaultSpellID
+        return prioritySpellID or self:GetDefaultGroupSpell(groupName, spells) or defaultSpellID
     end
     
     return defaultSpellID
@@ -1741,13 +1810,13 @@ function BuffReminders:GetEnchantSpellForGroup(groupInfo)
             local cfg = specConfig[gSpellID]
             if cfg and cfg.priority then
                 local hr = self.LibSpellDB:GetHighestKnownRank(cfg.priority)
-                if hr and IsSpellKnown(hr) then return cfg.priority end
+                if hr and self:IsKnownSpell(hr) then return cfg.priority end
             end
         end
     end
     for _, gSpellID in ipairs(groupInfo.spells) do
         local hr = self.LibSpellDB:GetHighestKnownRank(gSpellID)
-        if hr and IsSpellKnown(hr) then return gSpellID end
+        if hr and self:IsKnownSpell(hr) then return gSpellID end
     end
     return nil
 end
@@ -1808,7 +1877,7 @@ function BuffReminders:GetClickAction(alert)
         return { kind = "spell", spell = id }  -- none in bags: create one
     end
 
-    if not IsSpellKnown(id) then return nil end
+    if not self:IsKnownSpell(id) then return nil end
 
     -- Target semantics from LibSpellDB aura data: self-only buffs must NOT
     -- take a target (casting them @target errors); ally/raid buffs cast on

@@ -35,7 +35,7 @@ externals:
   # Spell database
   Libs/LibSpellDB:
     url: https://github.com/veev-code/LibSpellDB
-    commit: 7da246d020a7f8129a22c4cb84d32281eee58a5e
+    commit: 3368e6a420a80a0e8016781c7b336354687e2cfe
 
 manual-changelog:
   filename: CHANGELOG.md

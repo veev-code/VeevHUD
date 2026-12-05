@@ -464,6 +464,12 @@ function SpellTracker:RefreshActiveRunes()
     self.activeRuneSpells = active
 end
 
+-- True while an engraved rune on equipped gear grants this ability (SoD).
+-- Cheap, log-free probe for hot paths that need rune-awareness only.
+function SpellTracker:IsActiveRuneSpell(spellID)
+    return (self.activeRuneSpells and self.activeRuneSpells[spellID]) or false
+end
+
 -- Build a cache of all spells in the player's spellbook
 -- Stores spell name -> actual spell ID (not just boolean)
 function SpellTracker:BuildSpellbookCache()
