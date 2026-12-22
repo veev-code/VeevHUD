@@ -15,10 +15,10 @@
   },
   "embedded_dependencies": {
     "LibSpellDB": {
-      "version": "1.0.105",
-      "tag": "v1.0.105",
-      "commit": "3368e6a420a80a0e8016781c7b336354687e2cfe",
-      "minor": 105
+      "version": "1.0.106",
+      "tag": "v1.0.106",
+      "commit": "00962df9a1291ee748fad50ec8e46cf70d3932e7",
+      "minor": 106
     }
   }
 }

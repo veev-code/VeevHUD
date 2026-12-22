@@ -1,5 +1,15 @@
 # VeevHUD Changelog
 
+## [1.0.232] - 2026-12-21
+
+### Fixed
+- **Healthstone reminder making a lower rank** — After learning Create Healthstone at level 34, clicking the Buff Reminders icon kept making a Lesser Healthstone until level 46. It now makes the best Healthstone you know. *(Thanks Zeeyaz for reporting and finding the cause)*
+- **Inner Fire and Devotion Aura reminders casting a lower rank** — Clicking these reminders could cast an outdated rank between levels 30 and 49 (Inner Fire) or 20 and 49 (Devotion Aura). They now cast your highest rank.
+- **Wrong rank used for ability costs** — For some abilities that weren't on your action bars, VeevHUD checked the cost of a lower rank than the one you know. At level 70 this affected Battle Shout, Divine Spirit, Renew, Greater Heal, Prayer of Healing, Eviscerate, Ferocious Bite, and Flame Shock. Several more were affected while leveling, and some at level 60 on Classic Era.
+
+### LibSpellDB Updates
+- Corrected the rank order of 19 spells, so your highest known rank is always the one picked.
+
 ## [1.0.231] - 2026-12-05
 
 ### Fixed
